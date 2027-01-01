@@ -1,5 +1,5 @@
 function getMessage() {
-    return "Hello! Application deployed using Jenkins CI/CD.";
+    return "Hello! automatically deployed using Jenkins CI/CD.";
 }
 
 module.exports = { getMessage };
