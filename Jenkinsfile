@@ -1,99 +1,106 @@
+
 pipeline {
     agent any
 
     stages {
-
         stage('Checkout') {
             steps {
-                echo 'Checking out source code...'
                 checkout scm
             }
         }
 
         stage('Install Dependencies') {
             steps {
-                echo 'Installing Node dependencies...'
-                bat 'npm install'
+                bat 'npm ci'
+            }
+        }
+
+        stage('Source Security Scan') {
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    bat '''
+                        if not exist reports mkdir reports
+
+                        trivy fs ^
+                          --scanners vuln,secret,misconfig ^
+                          --severity HIGH,CRITICAL ^
+                          --exit-code 1 ^
+                          --format json ^
+                          --output reports/source-scan.json .
+                    '''
+                }
             }
         }
 
         stage('Build') {
             steps {
-                echo 'Building application...'
                 bat 'npm run build'
             }
         }
 
         stage('Test') {
             steps {
-                echo 'Running automated tests...'
                 bat 'npm test'
             }
         }
 
-        stage('Deploy') {
+        stage('Build Docker Image') {
             steps {
-                echo 'Deploying application...'
+                bat 'docker build -t jenkins-demo:%BUILD_NUMBER% .'
+            }
+        }
 
-                powershell '''
-                    $deployDir = "C:\\jenkins-deploy\\demo-app"
+        stage('Docker Image Security Scan') {
+            steps {
+                catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
+                    bat '''
+                        trivy image ^
+                          --scanners vuln,secret ^
+                          --severity HIGH,CRITICAL ^
+                          --exit-code 1 ^
+                          --format json ^
+                          --output reports/image-scan.json ^
+                          jenkins-demo:%BUILD_NUMBER%
+                    '''
+                }
+            }
+        }
 
-                    New-Item -ItemType Directory `
-                        -Force -Path $deployDir | Out-Null
+        stage('Deploy') {
+            when {
+                expression {
+                    currentBuild.currentResult == 'SUCCESS'
+                }
+            }
+            steps {
+                withCredentials([
+                    string(
+                        credentialsId: 'APP_API_KEY',
+                        variable: 'APP_API_KEY'
+                    )
+                ]) {
+                    bat '''
+                        docker stop jenkins-demo 2>NUL
+                        docker rm jenkins-demo 2>NUL
 
-                    # Stop the old application process
-                    $connections = Get-NetTCPConnection `
-                        -LocalPort 3000 `
-                        -State Listen `
-                        -ErrorAction SilentlyContinue
-
-                    if ($connections) {
-                        $connections.OwningProcess |
-                            Sort-Object -Unique |
-                            ForEach-Object {
-                                Stop-Process -Id $_ -Force
-                            }
-                    }
-
-                    # Copy the new application
-                    Copy-Item "dist" `
-                        "$deployDir\\dist" `
-                        -Recurse -Force
-
-                    Copy-Item "server.js" `
-                        "$deployDir\\server.js" `
-                        -Force
-
-                    # Start the deployed application
-                    Start-Process -FilePath "node" `
-                        -ArgumentList "server.js" `
-                        -WorkingDirectory $deployDir `
-                        -WindowStyle Hidden
-
-                    Start-Sleep -Seconds 3
-
-                    # Verify deployment
-                    $response = Invoke-WebRequest `
-                        -Uri "http://localhost:3000" `
-                        -UseBasicParsing
-
-                    if ($response.StatusCode -ne 200) {
-                        throw "Deployment verification failed"
-                    }
-
-                    Write-Output "Deployment successful!"
-                '''
+                        docker run -d ^
+                          --name jenkins-demo ^
+                          -p 3000:3000 ^
+                          -e APP_API_KEY ^
+                          jenkins-demo:%BUILD_NUMBER%
+                    '''
+                }
             }
         }
     }
 
     post {
-        success {
-            echo 'CI/CD Pipeline completed successfully!'
-        }
-
-        failure {
-            echo 'CI/CD Pipeline failed!'
+        always {
+            archiveArtifacts(
+                artifacts: 'reports/*.json',
+                allowEmptyArchive: true,
+                fingerprint: true
+            )
         }
     }
 }
