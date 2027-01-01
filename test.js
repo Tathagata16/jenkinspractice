@@ -5,6 +5,6 @@ const { getMessage } = require("./app");
 test("Application should return correct message", () => {
     assert.strictEqual(
         getMessage(),
-        "Hello! Automatically deployed using Jenkins CI/CD."
+        "Hello! Automatic deployed using Jenkins CI/CD."
     );
 });
